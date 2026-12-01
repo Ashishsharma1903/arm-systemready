@@ -139,9 +139,21 @@ jobs:
           base=$(python -c 'import json; print(json.load(open("common/reports/change-impact.json"))["base"])')
           base_dir=$(mktemp -d "$RUNNER_TEMP/parser-qa-base.XXXXXX")
           git archive "$base" common/log_parser docs LICENSE.md | tar -x -C "$base_dir"
+          # A PR or feature branch must not supply approvals for its own output.
+          git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+          approval_rev=$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')
+          echo "Replay approvals from main at $approval_rev"
+          manifest=common/acs_test_framework_runner/log_parser_qa/reviewed_replay_changes.json
+          approvals=()
+          tracked=$(git ls-tree --name-only "$approval_rev" -- "$manifest")
+          if [[ -n "$tracked" ]]; then
+            git show "$approval_rev:$manifest" > "$base_dir/reviewed_replay_changes.json"
+            approvals=(--reviewed-changes "$base_dir/reviewed_replay_changes.json")
+          fi
           python common/acs_test_framework_runner/log_parser_qa/parser_replay.py \
             --base-parser "$base_dir/common/log_parser" \
             --candidate-parser common/log_parser --output common/reports/replay \
+            "${approvals[@]}" \
             > common/reports/replay.log 2>&1
 
       - name: Summarize checks and verify JUnit reports
