@@ -1,0 +1,75 @@
+name: Verify 4198 fork-run evidence
+on:
+  push:
+    branches: [ci4198-approval-01dec-nTqLdM-evidence]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Verify the clean, deliberately wrong, and restored artifacts from this fork
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, subprocess, tempfile, xml.etree.ElementTree as ET, zipfile
+          from datetime import datetime
+          from pathlib import Path
+
+          repo = "Ashishsharma1903/arm-systemready"
+          assert os.environ["GITHUB_REPOSITORY"] == repo
+          def api(endpoint):
+              return ["gh","api",f"repos/{repo}/"+endpoint]
+          def get(endpoint):
+              return json.loads(subprocess.check_output(api(endpoint)))
+          def time(s):
+              return datetime.fromisoformat(s.replace("Z","+00:00"))
+          runids = {
+              "clean": ("46593681544","2e146da3d7ece088e951d928ce29bab34ffc2aa1"),
+              "untrusted": ("46593681887","0b7fb2175f3603651d58640aa6cea8c26118600c"),
+              "corrected": ("46595406547","dba69ab191cc77edf5e5ad256032f36a35885426"),
+          }
+          for label, (rid, sha) in runids.items():
+              run = get(f"actions/runs/{rid}")
+              assert run["head_sha"] == sha and run["head_repository"]["full_name"] == repo
+              assert run["event"] == "push" and run["path"] == ".github/workflows/log-parser-qa.yml"
+              assert run["status"] == "completed" and run["conclusion"] == ("failure" if label == "untrusted" else "success"), (label,run["status"],run["conclusion"])
+              records = get(f"actions/runs/{rid}/artifacts")["artifacts"]
+              art, = [a for a in records if a["name"]=="log-parser-qa-python-3.12"]
+              assert not art["expired"] and art["workflow_run"]["head_sha"] == sha
+              with tempfile.TemporaryFile() as archive:
+                  subprocess.run(api(f"actions/artifacts/{art['id']}/zip"), stdout=archive, check=True)
+                  archive.seek(0)
+                  assert "sha256:"+hashlib.file_digest(archive, "sha256").hexdigest()==art["digest"]
+                  with zipfile.ZipFile(archive) as z:
+                      replay=json.loads(z.read("replay/result.json"))
+                      comp=json.loads(z.read("regression.json"))
+                      tests=ET.fromstring(z.read("qa-selftests.xml"))
+              stats={a:sum(int(x.get(a,0)) for x in tests.findall(".//testsuite")) for a in ("tests","failures","errors","skipped")}
+              assert stats["tests"]>=519 and not any(stats[a] for a in ("failures","errors","skipped")), (label,stats)
+              assert len(replay["cases"])==6
+              row,=[r for r in replay["cases"] if r["name"]=="sr_pcie_fail"]
+              assert all(r["status"] in ("PASS","KNOWN_BASELINE_DEFECT") for r in replay["cases"] if r is not row)
+              if label=="untrusted":
+                  assert replay["status"]=="FAIL" and row["status"]=="RESULT_CHANGE_REQUIRES_REVIEW"
+                  assert not row["candidate_errors"] and not row["base_errors"]
+                  assert row["base_sha256"]=="cb84eed8c0e785d01cf83d78cf516a8b6d46c6b7310ea773beee57cfd40dfccc"
+                  assert row["candidate_sha256"]=="352a1d09a498b35dede229d4ea8c0f26c6ba2df1c74cac31750479a9962f46b9"
+              else:
+                  assert replay["status"]=="NO_NEW_REGRESSIONS" and row["status"]=="PASS"
+                  assert row["base_sha256"]==row["candidate_sha256"] and comp["status"]=="NO_NEW_REGRESSIONS"
+              jobs=get(f"actions/runs/{rid}/jobs")["jobs"]
+              job,=jobs
+              seconds=int((time(job["completed_at"])-time(job["started_at"])).total_seconds())
+              brief=(f"{stats['tests']} QA self-tests passed; {comp['counts']['base_cases']} base / "
+                     f"{comp['counts']['candidate_cases']} candidate assertions; {len(replay['cases'])} replays; "
+                     f"PCIe: {row['status']}; existing issues {comp['counts']['existing']}; "
+                     f"new {comp['counts']['new']}, worsened {comp['counts']['worsened']}; {seconds}s")
+              print(f"::notice title={label} [{rid}]::{brief}")
+              with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
+                  print(f"- [{label}]({run['html_url']}): {brief}",file=out)
+          PY
