@@ -1891,7 +1891,7 @@ def parse_pcie_option_rom_arch_audit_log(log_data):
         else:
             overall_status = "FAILED"
             reason = (
-                "One or more PCIe devices contain UEFI driver images but "
+                "Deliberately incorrect sample device reason: "
                 "do not include an AARCH64 UEFI driver."
             )
         compliance_subtest = create_subtest(

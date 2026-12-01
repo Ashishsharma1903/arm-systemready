@@ -160,9 +160,14 @@ fixture. If the same wrong output is reproduced on both revisions, it remains
 an existing issue, with any dependent assertions explicitly marked unverified.
 New or changed mismatches still block the change, as do host/setup failures.
 
-An intended parser improvement can change the semantic replay. Review the exact
-difference and update independently reviewed fixture expectations; never replace
-expected output automatically with whatever the candidate produces.
+When replay reports `RESULT_CHANGE_REQUIRES_REVIEW`, inspect the difference in
+`replay/result.json`. If it is an intended correction, have a maintainer merge
+an entry into `common/acs_test_framework_runner/log_parser_qa/reviewed_replay_changes.json`
+on protected `main`. Use the case name as `case`, copy its `base_sha256` and
+`candidate_sha256` from the report, and add a `reason`. Rerun CI. It reads
+approvals only from the recorded `main` revision; if that file is absent, no
+changes are approved. Approval covers only those exact outputs. A mismatch
+with the fixture or a new JSON/HTML error still fails.
 
 ## Local execution
 

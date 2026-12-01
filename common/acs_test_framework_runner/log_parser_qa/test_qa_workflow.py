@@ -34,7 +34,7 @@ import pytest
 import yaml
 
 from .. import report_ui_browser_smoke as browser
-from . import qa_run
+from . import parser_replay, qa_run
 from .qa_report import ContractEvidence
 from .tests import test_end_to_end as end_to_end
 
@@ -1015,6 +1015,75 @@ def test_replay_uses_base_revision_and_candidate_on_identical_inputs():
     assert 'git archive "$base"' in step["run"]
     assert "--base-parser" in step["run"]
     assert "--candidate-parser common/log_parser" in step["run"]
+
+
+@pytest.mark.parametrize(("trusted", "verdict"), [
+    ("exact", "PASS_REVIEWED_CHANGE"), ("stale", "RESULT_CHANGE_REQUIRES_REVIEW"),
+    ("absent", "RESULT_CHANGE_REQUIRES_REVIEW"), ("empty", "RESULT_CHANGE_REQUIRES_REVIEW"),
+    ("invalid", "BLOCKED"), ("bad-output", "REGRESSION"),
+    ("unavailable", None),
+])
+def test_workflow_replay_reads_approvals_only_from_main(tmp_path, trusted, verdict):
+    """Run the workflow shell and approval reader with two fixed parser observations."""
+    def git(*args):
+        return subprocess.run(["git", "-c", "user.name=QA", "-c", "user.email=qa@example.invalid",
+                               *args], cwd=tmp_path, capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    git("init", "-b", "main")
+    git("remote", "add", "origin", tmp_path.as_uri())
+    qa_dir = tmp_path / "common/acs_test_framework_runner/log_parser_qa"
+    qa_dir.mkdir(parents=True)
+    approval = qa_dir / "reviewed_replay_changes.json"
+    before, after = {"failed": 0}, {"failed": 1}
+    record = {"case": "example", "reason": "Verified against log",
+              "base_sha256": parser_replay.snapshot_digest(before),
+              "candidate_sha256": parser_replay.snapshot_digest(after)}
+    exact = json.dumps({"version": 1, "changes": [record]})
+    if trusted != "absent":
+        approval.write_text({"stale": exact.replace(record["candidate_sha256"], "stale"),
+                             "empty": '{"version":1,"changes":[]}', "invalid": "{"}.get(trusted, exact))
+    observed = tmp_path / "common/log_parser/observed.json"
+    observed.parent.mkdir(parents=True)
+    def observation(snapshot, errors=()):
+        return json.dumps({"snapshot": snapshot, "input_sha256": {"log": "unchanged"},
+                           "exit_code": 0, "correctness_errors": list(errors)})
+
+    observed.write_text(observation(before))
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/guide.md").touch()
+    (tmp_path / "LICENSE.md").touch()
+    git("add", ".")
+    git("commit", "-m", "trusted revision")
+    git("switch", "-c", "feature")
+    # The feature's previous commit and its current working tree both claim approval.
+    approval.write_text(exact if trusted != "exact" else "{")
+    git("add", ".")
+    git("commit", "--allow-empty", "-m", "feature baseline")
+    if trusted == "unavailable":
+        git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
+        git("branch", "-m", "main", "elsewhere")
+    reports = tmp_path / "common/reports"
+    reports.mkdir()
+    (reports / "change-impact.json").write_text(json.dumps({"base": git("rev-parse", "HEAD")}))
+    observed.write_text(observation(after, ["HTML count mismatch"] if trusted == "bad-output" else []))
+    (qa_dir / "parser_replay.py").write_text(
+        "from log_parser_qa import parser_replay as r\nimport json, sys\n"
+        "r.load_cases = lambda *_: [dict(name='example', mode='DT', source='synthetic')]\n"
+        "r.replay_revision = lambda path, *_: json.loads((path/'observed.json').read_text())\n"
+        "sys.exit(r.main())\n")
+    step = next(s for s in workflow()["jobs"]["parser-qa"]["steps"] if s.get("id") == "replay")
+    env = {**os.environ, "RUNNER_TEMP": str(tmp_path), "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+           "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"]}
+    result = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], cwd=tmp_path,
+                            env=env, capture_output=True, text=True, timeout=30)
+    output = reports / "replay/result.json"
+    if verdict is None:
+        assert result.returncode != 0 and not output.exists(), "Missing main must block replay"
+    else:
+        report = json.loads(output.read_text())
+        assert (report["cases"][0]["status"] if report["cases"] else report["status"]) == verdict
+        assert result.returncode == {"PASS_REVIEWED_CHANGE": 0, "BLOCKED": 2}.get(verdict, 1)
 
 
 @pytest.mark.parametrize("available", [True, False])
