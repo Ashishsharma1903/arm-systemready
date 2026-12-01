@@ -1,11 +1,4 @@
 {
   "version": 1,
-  "changes": [
-    {
-      "case": "sr_pcie_fail",
-      "base_sha256": "cb84eed8c0e785d01cf83d78cf516a8b6d46c6b7310ea773beee57cfd40dfccc",
-      "candidate_sha256": "352a1d09a498b35dede229d4ea8c0f26c6ba2df1c74cac31750479a9962f46b9",
-      "reason": "Test only: this candidate-side record must never authorize the changed PCIe failure reason."
-    }
-  ]
+  "changes": []
 }
